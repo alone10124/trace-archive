@@ -1,0 +1,65 @@
+name: Trace
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: 'Search the past 90 days'
+        type: boolean
+        default: true
+  schedule:
+    - cron: '23 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: trace-main
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check current archive
+        run: |
+          python3 -m unittest -v
+          node tests.cjs
+      - name: Update unverified inbox only
+        if: github.event_name != 'push'
+        env:
+          BACKFILL: ${{ inputs.backfill }}
+        run: |
+          if [ "$BACKFILL" = "true" ]; then
+            python3 collect.py --backfill
+          else
+            python3 collect.py
+          fi
+          python3 -m unittest -v
+          node tests.cjs
+          if ! git diff --quiet -- dist/inbox.js; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- dist/inbox.js
+            git commit -m "Refresh candidate news snapshot"
+            git push origin HEAD:main
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+  deploy:
+    needs: refresh
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publication.outputs.page_url }}
+    steps:
+      - name: Publish static archive
+        id: publication
+        uses: actions/deploy-pages@v4
